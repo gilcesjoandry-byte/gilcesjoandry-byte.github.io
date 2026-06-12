@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>✨ Portal Representante - UEF Benito Juárez ✨</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, signOut } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getDatabase, ref, onValue } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyAJdBAGOO6fqt_vC-xmdrQiZGPAYDRALl8",
+            authDomain: "asistencia-de-estudiante-fc678.firebaseapp.com",
+            databaseURL: "https://asistencia-de-estudiante-fc678-default-rtdb.firebaseio.com",
+            projectId: "asistencia-de-estudiante-fc678",
+            storageBucket: "asistencia-de-estudiante-fc678.firebasestorage.app",
+            messagingSenderId: "977186787511",
+            appId: "1:977186787511:web:7d7751813e98beac557d32",
+            measurementId: "G-2F354LECZW"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getDatabase(app);
+
+        const usuarioActual = JSON.parse(localStorage.getItem('usuario_actual'));
+
+        if (!usuarioActual || usuarioActual.rol !== 'representante') {
+            window.location.href = 'index.html';
+        }
+
+        const profesorUid = usuarioActual.profesorUid;
+        let estudianteId = usuarioActual.estudianteId;
+
+        function cargarDatos() {
+            if (!profesorUid) {
+                document.getElementById('infoEstudiante').innerHTML = '<h3>❌ Error: No vinculado a ningún profesor</h3>';
+                return;
+            }
+
+            // Obtener datos del profesor (incluyendo MATERIA)
+            const datosProfesorRef = ref(db, `profesores_datos/${profesorUid}`);
+            onValue(datosProfesorRef, (snapshot) => {
+                if (snapshot.exists()) {
+                    const data = snapshot.val();
+                    // Mostrar la materia del profesor
+                    if (data.materia && data.materia !== "") {
+                        document.getElementById('materiaProfesorInfo').innerHTML = `
+                            <i class="fas fa-chalkboard-teacher"></i> <strong>Materia del Profesor:</strong> ${data.materia}
+                        `;
+                        document.getElementById('materiaProfesorInfo').style.background = "rgba(0,0,0,0.6)";
+                        document.getElementById('materiaProfesorInfo').style.color = "#ffd700";
+                    } else {
+                        document.getElementById('materiaProfesorInfo').innerHTML = `
+                            <i class="fas fa-book"></i> <strong>Materia:</strong> No registrada aún por el profesor
+                        `;
+                        document.getElementById('materiaProfesorInfo').style.background = "rgba(0,0,0,0.4)";
+                        document.getElementById('materiaProfesorInfo').style.color = "#ffecb3";
+                    }
+                } else {
+                    document.getElementById('materiaProfesorInfo').innerHTML = `
+                        <i class="fas fa-exclamation-triangle"></i> No se encontró información del profesor
+                    `;
+                }
+            });
+
+            // Obtener estudiantes del profesor
+            const estudiantesRef = ref(db, `profesores_datos/${profesorUid}/estudiantes`);
+            onValue(estudiantesRef, (snapshot) => {
+                let estudiante = null;
+                let estudiantesLista = [];
+                
+                if (snapshot.exists()) {
+                    estudiantesLista = Object.values(snapshot.val());
+                    if (estudianteId) {
+                        estudiante = estudiantesLista.find(e => e.id === estudianteId);
+                    } else if (estudiantesLista.length === 1) {
+                        estudiante = estudiantesLista[0];
+                        estudianteId = estudiante.id;
+                        usuarioActual.estudianteId = estudianteId;
+                        localStorage.setItem('usuario_actual', JSON.stringify(usuarioActual));
+                    }
+                }
+
+                if (estudiante) {
+                    document.getElementById('nombreEstudiante').innerHTML = `🎓✨ ${estudiante.nombre} ✨🎓`;
+                    document.getElementById('cursoEstudiante').innerHTML = `📚 Curso: ${estudiante.curso}`;
+                    document.getElementById('matriculaEstudiante').innerHTML = `🎫 Matrícula: ${estudiante.matricula}`;
+                } else if (estudiantesLista.length > 0 && !estudianteId) {
+                    mostrarSelectorEstudiantes(estudiantesLista);
+                } else {
+                    document.getElementById('nombreEstudiante').innerHTML = '❌ Estudiante no encontrado';
+                    document.getElementById('cursoEstudiante').innerHTML = '';
+                    document.getElementById('matriculaEstudiante').innerHTML = '';
+                }
+            });
+
+            // Obtener asistencias del estudiante
+            if (estudianteId) {
+                const asistenciasRef = ref(db, `profesores_datos/${profesorUid}/asistencias`);
+                onValue(asistenciasRef, (snapshot) => {
+                    let asistencias = [];
+                    if (snapshot.exists()) {
+                        asistencias = Object.values(snapshot.val());
+                        asistencias = asistencias.filter(a => a.estudianteId === estudianteId);
+                    }
+
+                    const tbody = document.getElementById('asistenciasBody');
+
+                    if (asistencias.length === 0) {
+                        tbody.innerHTML = '<tr><td colspan="4">📭 No hay registros de asistencia para este estudiante</tr';
+                        document.getElementById('totalDias').innerText = '0';
+                        document.getElementById('presentes').innerText = '0';
+                        document.getElementById('porcentaje').innerText = '0%';
+                        return;
+                    }
+
+                    asistencias.sort((a, b) => b.fecha.localeCompare(a.fecha));
+
+                    tbody.innerHTML = '';
+                    asistencias.forEach(a => {
+                        const estado = a.horaEntrada ? '✅ Presente' : '❌ Ausente';
+                        const claseEstado = a.horaEntrada ? 'presente' : '';
+                        tbody.innerHTML += `
+                            <tr>
+                                <td>${a.fecha || '—'}</td>
+                                <td>${a.horaEntrada || '—'}</td>
+                                <td>${a.horaSalida || '—'}</td>
+                                <td class="${claseEstado}">${estado}</td>
+                            </tr>
+                        `;
+                    });
+
+                    const totalDias = asistencias.length;
+                    const presentes = asistencias.filter(a => a.horaEntrada).length;
+                    const porcentaje = totalDias > 0 ? Math.round((presentes / totalDias) * 100) : 0;
+
+                    document.getElementById('totalDias').innerText = totalDias;
+                    document.getElementById('presentes').innerText = presentes;
+                    document.getElementById('porcentaje').innerText = `${porcentaje}%`;
+                });
+            }
+        }
+
+        function mostrarSelectorEstudiantes(estudiantesLista) {
+            const infoDiv = document.getElementById('infoEstudiante');
+            let options = '';
+            estudiantesLista.forEach(est => {
+                options += `<option value="${est.id}">${est.nombre} - ${est.curso}</option>`;
+            });
+            
+            infoDiv.innerHTML = `
+                <h3>🎓 Selecciona tu estudiante</h3>
+                <select id="selectorEstudiante" style="padding: 10px; border-radius: 10px; margin: 10px 0; width: 100%;">
+                    ${options}
+                </select>
+                <button class="btn-primary" onclick="seleccionarEstudiante()">Seleccionar</button>
+                <div class="materia-info" id="materiaProfesorInfo" style="margin-top: 15px;">
+                    <i class="fas fa-spinner fa-spin"></i> Cargando materia...
+                </div>
+            `;
+            
+            window.seleccionarEstudiante = function() {
+                const select = document.getElementById('selectorEstudiante');
+                const nuevoId = parseInt(select.value);
+                estudianteId = nuevoId;
+                usuarioActual.estudianteId = estudianteId;
+                localStorage.setItem('usuario_actual', JSON.stringify(usuarioActual));
+                cargarDatos();
+            };
+        }
+
+        async function cerrarSesion() {
+            await signOut(auth);
+            localStorage.removeItem('usuario_actual');
+            window.location.href = 'index.html';
+        }
+
+        window.cerrarSesion = cerrarSesion;
+        cargarDatos();
+    </script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #0f0c29, #302b63, #24243e);
+            min-height: 100vh;
+            padding-bottom: 40px;
+        }
+
+        .navbar {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            padding: 20px 30px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            box-shadow: 0 0 20px rgba(245, 87, 108, 0.6);
+            border-bottom: 2px solid #ffd700;
+        }
+
+        .navbar h1 {
+            text-shadow: 0 0 5px #ffd700, 0 0 10px #ffaa00;
+            font-size: 1.6rem;
+        }
+
+        .btn-nav {
+            background: rgba(255, 255, 255, 0.25);
+            backdrop-filter: blur(5px);
+            border: 1px solid white;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 40px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s ease;
+            box-shadow: 0 0 5px rgba(255,255,255,0.5);
+        }
+
+        .btn-nav:hover {
+            background: #ffd700;
+            color: #000;
+            transform: scale(1.05);
+            box-shadow: 0 0 15px gold;
+        }
+
+        .container {
+            max-width: 1100px;
+            margin: 30px auto;
+            padding: 0 20px;
+        }
+
+        .card {
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(12px);
+            border-radius: 30px;
+            padding: 25px;
+            margin-bottom: 25px;
+            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.3), 0 0 15px rgba(255, 215, 0, 0.3);
+            border: 1px solid rgba(255, 215, 0, 0.5);
+            transition: transform 0.2s;
+        }
+
+        .card:hover {
+            transform: translateY(-5px);
+            box-shadow: 0 15px 35px rgba(0, 0, 0, 0.4), 0 0 20px gold;
+        }
+
+        .card h2 {
+            margin-bottom: 20px;
+            border-left: 6px solid #ffd700;
+            padding-left: 18px;
+            color: #ffecb3;
+            text-shadow: 0 0 3px orange;
+            font-size: 1.7rem;
+        }
+
+        .student-card {
+            background: linear-gradient(135deg, #ff9a9e 0%, #fad0c4 100%);
+            color: #2c1e2f;
+            text-align: center;
+            border: 2px solid gold;
+            box-shadow: 0 0 25px rgba(255, 215, 0, 0.7);
+        }
+
+        .student-card h3 {
+            font-size: 28px;
+            margin-bottom: 8px;
+            font-weight: 800;
+            text-shadow: 0 0 5px white;
+        }
+
+        .materia-info {
+            background: rgba(0, 0, 0, 0.6);
+            padding: 12px 15px;
+            border-radius: 15px;
+            margin-top: 15px;
+            font-size: 1rem;
+            border: 1px solid rgba(255, 215, 0, 0.5);
+            text-align: center;
+        }
+
+        .materia-info i {
+            margin-right: 8px;
+        }
+
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 20px;
+            margin-bottom: 20px;
+        }
+
+        .stat {
+            text-align: center;
+            padding: 18px;
+            background: rgba(0, 0, 0, 0.5);
+            backdrop-filter: blur(8px);
+            border-radius: 25px;
+            border: 1px solid #ffd966;
+            transition: all 0.2s;
+        }
+
+        .stat:hover {
+            background: rgba(0, 0, 0, 0.7);
+            box-shadow: 0 0 15px #ffcc00;
+        }
+
+        .stat .number {
+            font-size: 38px;
+            font-weight: bold;
+            background: linear-gradient(135deg, #FFD700, #FFA500);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+            text-shadow: 0 0 8px orange;
+        }
+
+        .stat .label {
+            color: #ffecb3;
+            font-weight: bold;
+            margin-top: 8px;
+            letter-spacing: 1px;
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            border-radius: 20px;
+            overflow: hidden;
+        }
+
+        th, td {
+            padding: 14px 12px;
+            text-align: left;
+            border-bottom: 1px solid rgba(255, 215, 0, 0.3);
+            color: #f0f0f0;
+        }
+
+        th {
+            background: rgba(255, 215, 0, 0.2);
+            backdrop-filter: blur(5px);
+            color: #ffec80;
+            font-weight: bold;
+            font-size: 1rem;
+        }
+
+        tr:hover {
+            background: rgba(255, 215, 0, 0.1);
+        }
+
+        .presente {
+            color: #b0ff90;
+            font-weight: bold;
+            text-shadow: 0 0 3px green;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 40px;
+            cursor: pointer;
+            font-weight: bold;
+            transition: all 0.3s;
+        }
+        
+        .btn-primary:hover {
+            transform: scale(1.05);
+        }
+
+        @media (max-width: 700px) {
+            .stats-grid {
+                grid-template-columns: 1fr;
+                gap: 12px;
+            }
+            .navbar {
+                flex-direction: column;
+                gap: 12px;
+                text-align: center;
+            }
+            .card h2 {
+                font-size: 1.3rem;
+            }
+            .student-card h3 {
+                font-size: 1.4rem;
+            }
+        }
+    </style>
+</head>
+<body>
+
+<div class="navbar">
+    <h1>👪✨ Portal Representante - UEF Benito Juárez ✨👪</h1>
+    <button class="btn-nav" onclick="cerrarSesion()">🚪 Cerrar Sesión</button>
+</div>
+
+<div class="container">
+    <!-- Tarjeta del Estudiante con MATERIA DEL PROFESOR -->
+    <div class="card student-card" id="infoEstudiante">
+        <h3 id="nombreEstudiante">Cargando...</h3>
+        <p id="cursoEstudiante"></p>
+        <p id="matriculaEstudiante" style="font-size: 13px; margin-top: 8px; opacity: 0.9;"></p>
+        
+        <!-- SECCIÓN DE MATERIA DEL PROFESOR - Visible para el representante -->
+        <div class="materia-info" id="materiaProfesorInfo">
+            <i class="fas fa-spinner fa-spin"></i> Cargando materia del profesor...
+        </div>
+    </div>
+
+    <!-- Resumen de Asistencia -->
+    <div class="card">
+        <h2>📊✨ Resumen de Asistencia ✨📊</h2>
+        <div class="stats-grid">
+            <div class="stat"><div class="number" id="totalDias">0</div><div class="label">📅 Días totales</div></div>
+            <div class="stat"><div class="number" id="presentes">0</div><div class="label">✅ Presentes</div></div>
+            <div class="stat"><div class="number" id="porcentaje">0%</div><div class="label">🔥 Asistencia</div></div>
+        </div>
+    </div>
+
+    <!-- Historial de Asistencia -->
+    <div class="card">
+        <h2>📋✨ Historial de Asistencia ✨📋</h2>
+        <div style="overflow-x: auto;">
+            <table id="tablaAsistencias">
+                <thead>
+                    <tr>
+                        <th>📆 Fecha</th>
+                        <th>⏰ Entrada</th>
+                        <th>⏱️ Salida</th>
+                        <th>⭐ Estado</th>
+                    </tr>
+                </thead>
+                <tbody id="asistenciasBody">
+                    <tr><td colspan="4">✨ Cargando información... ✨</tr
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+</body>
+</html>

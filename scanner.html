@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>📷 Escáner QR - Registrar Asistencia</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyAJdBAGOO6fqt_vC-xmdrQiZGPAYDRALl8",
+            authDomain: "asistencia-de-estudiante-fc678.firebaseapp.com",
+            databaseURL: "https://asistencia-de-estudiante-fc678-default-rtdb.firebaseio.com",
+            projectId: "asistencia-de-estudiante-fc678",
+            storageBucket: "asistencia-de-estudiante-fc678.firebasestorage.app",
+            messagingSenderId: "977186787511",
+            appId: "1:977186787511:web:7d7751813e98beac557d32",
+            measurementId: "G-2F354LECZW"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getDatabase(app);
+
+        let html5QrCode = null;
+        let escaneoActivo = true;
+        let profesorUid = null;
+
+        onAuthStateChanged(auth, (user) => {
+            if (!user) {
+                alert('Debes iniciar sesión primero');
+                window.location.href = 'index.html';
+            } else {
+                const usuarioActual = JSON.parse(localStorage.getItem('usuario_actual'));
+                if (usuarioActual && usuarioActual.rol === 'profesor') {
+                    profesorUid = usuarioActual.uid;
+                    recargarDatos();
+                } else {
+                    alert('Acceso no autorizado - Solo profesores pueden escanear QR');
+                    window.location.href = 'index.html';
+                }
+            }
+        });
+
+        async function recargarDatos() {
+            if (!profesorUid) return;
+            
+            const datosRef = ref(db, `profesores_datos/${profesorUid}`);
+            const snapshot = await get(datosRef);
+            
+            window.estudiantesCache = [];
+            window.asistenciasCache = [];
+            
+            if (snapshot.exists()) {
+                const data = snapshot.val();
+                if (data.estudiantes) {
+                    window.estudiantesCache = Object.values(data.estudiantes);
+                }
+                if (data.asistencias) {
+                    window.asistenciasCache = Object.values(data.asistencias);
+                }
+                console.log("📚 Datos cargados:", window.estudiantesCache.length, "estudiantes,", window.asistenciasCache.length, "asistencias");
+            }
+            
+            mostrarToast(`✅ Datos actualizados: ${window.estudiantesCache.length} estudiantes`, 'success');
+        }
+
+        function forzarRecarga() {
+            recargarDatos();
+            reiniciarScanner();
+        }
+
+        function mostrarToast(mensaje, tipo) {
+            const toast = document.getElementById('toast');
+            toast.textContent = mensaje;
+            toast.style.background = tipo === 'success' ? 'rgba(40,167,69,0.9)' : 'rgba(220,53,69,0.9)';
+            toast.style.borderLeftColor = tipo === 'success' ? '#90ff90' : '#ff9090';
+            toast.style.display = 'block';
+            setTimeout(() => {
+                toast.style.display = 'none';
+            }, 2500);
+        }
+
+        async function iniciarScanner(facingMode) {
+            await recargarDatos();
+            
+            if (html5QrCode) {
+                try {
+                    await html5QrCode.stop();
+                } catch(e) {
+                    console.log("Error al parar:", e);
+                }
+            }
+            
+            const readerElement = document.getElementById('reader');
+            readerElement.innerHTML = '<div class="loading"><i class="fas fa-spinner fa-spinner"></i> Iniciando cámara...<br>Solicitando permisos...</div>';
+            
+            try {
+                html5QrCode = new Html5Qrcode("reader");
+                const config = { fps: 10, qrbox: { width: 250, height: 250 } };
+                await html5QrCode.start({ facingMode: facingMode }, config, onScanSuccess, onScanError);
+                console.log("✅ Escáner iniciado");
+                escaneoActivo = true;
+            } catch (err) {
+                console.error("Error:", err);
+                readerElement.innerHTML = `
+                    <div class="permiso-error">
+                        <i class="fas fa-exclamation-triangle" style="font-size: 48px;"></i>
+                        <p><strong>❌ No se pudo acceder a la cámara</strong></p>
+                        <p>${err.message || "Verifica los permisos"}</p>
+                        <button class="btn-primary" onclick="reiniciarScanner()" style="margin-top: 15px;">
+                            <i class="fas fa-redo"></i> Reintentar
+                        </button>
+                    </div>
+                `;
+            }
+        }
+
+        async function onScanSuccess(decodedText) {
+            if (!escaneoActivo) return;
+            escaneoActivo = false;
+            
+            console.log("✅ QR escaneado:", decodedText);
+            
+            if (html5QrCode) {
+                html5QrCode.stop().catch(e => console.log(e));
+            }
+            
+            let estudiante = null;
+            for (let est of window.estudiantesCache) {
+                if (decodedText.includes(`ID:${est.id}`) || 
+                    decodedText.includes(est.matricula) ||
+                    decodedText.includes(est.nombre)) {
+                    estudiante = est;
+                    break;
+                }
+            }
+            
+            const resultadoDiv = document.getElementById('resultadoContainer');
+            const contenidoDiv = document.getElementById('resultadoContenido');
+            
+            if (estudiante) {
+                const hoy = new Date().toISOString().split('T')[0];
+                const asistenciaHoy = window.asistenciasCache.find(a => a.estudianteId === estudiante.id && a.fecha === hoy);
+                const tieneEntrada = asistenciaHoy?.horaEntrada;
+                const tieneSalida = asistenciaHoy?.horaSalida;
+                
+                let estadoMsg = '';
+                let botonesExtra = '';
+                
+                if (tieneEntrada && tieneSalida) {
+                    estadoMsg = `<p style="color:#90ff90;">✅ Asistencia completa - Entrada: ${tieneEntrada} | Salida: ${tieneSalida}</p>`;
+                    botonesExtra = `<button class="btn-primary btn-info" onclick="reiniciarScanner()"><i class="fas fa-qrcode"></i> Escanear otro</button>`;
+                } else if (tieneEntrada && !tieneSalida) {
+                    estadoMsg = `<p style="color:#ffc107;">⏳ En clase - Entrada: ${tieneEntrada}</p>`;
+                    botonesExtra = `
+                        <button class="btn-primary btn-warning" onclick="registrarSalida(${estudiante.id}, '${estudiante.nombre}')">
+                            <i class="fas fa-sign-out-alt"></i> 🏠 Registrar Salida
+                        </button>
+                        <button class="btn-primary btn-info" onclick="reiniciarScanner()">Escanear otro</button>
+                    `;
+                } else {
+                    estadoMsg = `<p>⏰ Sin registro hoy</p>`;
+                    botonesExtra = `
+                        <button class="btn-primary btn-success" onclick="registrarEntrada(${estudiante.id}, '${estudiante.nombre}')">
+                            <i class="fas fa-sign-in-alt"></i> 📝 Registrar Entrada
+                        </button>
+                        <button class="btn-primary btn-info" onclick="reiniciarScanner()">Escanear otro</button>
+                    `;
+                }
+                
+                resultadoDiv.className = 'resultado exito';
+                contenidoDiv.innerHTML = `
+                    <div class="datos-estudiante">
+                        <p><strong>📝 Nombre:</strong> ${estudiante.nombre}</p>
+                        <p><strong>🎫 Matrícula:</strong> ${estudiante.matricula}</p>
+                        <p><strong>📚 Curso:</strong> ${estudiante.curso}</p>
+                        ${estadoMsg}
+                    </div>
+                    <div style="display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 15px;">
+                        ${botonesExtra}
+                    </div>
+                `;
+            } else {
+                resultadoDiv.className = 'resultado error';
+                contenidoDiv.innerHTML = `
+                    <div class="datos-estudiante">
+                        <p><i class="fas fa-times-circle" style="color:#dc3545;"></i> <strong>❌ Estudiante no encontrado</strong></p>
+                        <p>El QR no corresponde a ningún estudiante registrado en tu cuenta.</p>
+                        <p><small>Texto: ${decodedText.substring(0, 100)}</small></p>
+                        <button class="btn-primary" onclick="reiniciarScanner()" style="margin-top: 10px;">Intentar de nuevo</button>
+                    </div>
+                `;
+            }
+            
+            resultadoDiv.style.display = 'block';
+        }
+
+        function onScanError(errorMessage) {
+            if (errorMessage && !errorMessage.includes("NotFoundException")) {
+                console.log("Escaneando...");
+            }
+        }
+
+        async function registrarEntrada(id, nombre) {
+            if (!profesorUid) return;
+            
+            const ahora = new Date();
+            const fecha = ahora.toISOString().split('T')[0];
+            const hora = ahora.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            
+            const key = `${id}_${fecha}`;
+            const asistenciaRef = ref(db, `profesores_datos/${profesorUid}/asistencias/${key}`);
+            const snapshot = await get(asistenciaRef);
+            
+            if (!snapshot.exists()) {
+                await set(asistenciaRef, {
+                    estudianteId: id,
+                    fecha: fecha,
+                    horaEntrada: hora,
+                    horaSalida: null
+                });
+                mostrarMensajeResultado(`✅ ENTRADA REGISTRADA`, `${nombre} ingresó a las ${hora}`, true);
+            } else {
+                const registro = snapshot.val();
+                if (registro.horaEntrada && !registro.horaSalida) {
+                    mostrarMensajeResultado(`⚠️ ATENCIÓN`, `${nombre} ya tiene entrada a las ${registro.horaEntrada}`, false);
+                    return;
+                } else if (registro.horaEntrada && registro.horaSalida) {
+                    mostrarMensajeResultado(`❌ COMPLETO`, `${nombre} ya completó entrada y salida`, false);
+                    return;
+                } else {
+                    await set(asistenciaRef, {
+                        ...registro,
+                        horaEntrada: hora
+                    });
+                    mostrarMensajeResultado(`✅ ENTRADA REGISTRADA`, `${nombre} ingresó a las ${hora}`, true);
+                }
+            }
+            
+            await recargarDatos();
+            mostrarToast(`✅ Entrada registrada: ${nombre} - ${hora}`, 'success');
+            setTimeout(() => reiniciarScanner(), 2000);
+        }
+
+        async function registrarSalida(id, nombre) {
+            if (!profesorUid) return;
+            
+            const ahora = new Date();
+            const fecha = ahora.toISOString().split('T')[0];
+            const hora = ahora.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            
+            const key = `${id}_${fecha}`;
+            const asistenciaRef = ref(db, `profesores_datos/${profesorUid}/asistencias/${key}`);
+            const snapshot = await get(asistenciaRef);
+            
+            if (!snapshot.exists()) {
+                mostrarMensajeResultado(`❌ ERROR`, `Primero registre entrada de ${nombre}`, false);
+                return;
+            }
+            
+            let registro = snapshot.val();
+            
+            if (!registro.horaEntrada) {
+                mostrarMensajeResultado(`❌ ERROR`, `Primero registre entrada de ${nombre}`, false);
+                return;
+            }
+            
+            if (registro.horaSalida) {
+                mostrarMensajeResultado(`❌ ERROR`, `${nombre} ya registró salida a las ${registro.horaSalida}`, false);
+                return;
+            }
+            
+            await set(asistenciaRef, {
+                ...registro,
+                horaSalida: hora
+            });
+            
+            const entradaTime = registro.horaEntrada.split(':');
+            const salidaTime = hora.split(':');
+            const minutos = (parseInt(salidaTime[0])*60 + parseInt(salidaTime[1])) - (parseInt(entradaTime[0])*60 + parseInt(entradaTime[1]));
+            const horasClase = Math.floor(minutos / 60);
+            const minutosClase = minutos % 60;
+            
+            await recargarDatos();
+            
+            mostrarMensajeResultado(`✅ SALIDA REGISTRADA`, `${nombre} salió a las ${hora}\n⏱️ Tiempo en clase: ${horasClase}h ${minutosClase}m`, true);
+            mostrarToast(`✅ Salida registrada: ${nombre} - ${hora}`, 'success');
+            setTimeout(() => reiniciarScanner(), 2000);
+        }
+
+        function mostrarMensajeResultado(titulo, mensaje, esExito) {
+            const resultadoDiv = document.getElementById('resultadoContainer');
+            const contenidoDiv = document.getElementById('resultadoContenido');
+            resultadoDiv.className = esExito ? 'resultado exito' : 'resultado error';
+            resultadoDiv.style.display = 'block';
+            contenidoDiv.innerHTML = `
+                <div class="datos-estudiante" style="text-align: center;">
+                    <p><strong>${titulo}</strong></p>
+                    <p>${mensaje}</p>
+                </div>
+                <button class="btn-primary" onclick="reiniciarScanner()">Continuar</button>
+            `;
+        }
+
+        function reiniciarScanner() {
+            escaneoActivo = true;
+            recargarDatos();
+            document.getElementById('resultadoContainer').style.display = 'none';
+            document.getElementById('resultadoContenido').innerHTML = '';
+            document.getElementById('reader').innerHTML = '';
+            setTimeout(() => iniciarScanner('environment'), 500);
+        }
+
+        function cerrarVentana() {
+            if (html5QrCode) {
+                html5QrCode.stop().catch(e => console.log(e));
+            }
+            window.close();
+        }
+
+        window.iniciarScanner = iniciarScanner;
+        window.forzarRecarga = forzarRecarga;
+        window.reiniciarScanner = reiniciarScanner;
+        window.cerrarVentana = cerrarVentana;
+        window.registrarEntrada = registrarEntrada;
+        window.registrarSalida = registrarSalida;
+
+        window.addEventListener('load', () => {
+            setTimeout(() => {
+                if (profesorUid) {
+                    iniciarScanner('environment');
+                }
+            }, 1000);
+        });
+        
+        window.addEventListener('beforeunload', () => {
+            if (html5QrCode) html5QrCode.stop().catch(e => console.log(e));
+        });
+    </script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+        body { background: linear-gradient(135deg, #230c29, #302b63, #24243e); min-height: 100vh; padding: 20px; }
+        .container { max-width: 600px; margin: 0 auto; }
+        
+        .navbar { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); padding: 15px 25px; border-radius: 20px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 25px; flex-wrap: wrap; gap: 10px; }
+        .navbar h1 { color: white; text-shadow: 0 0 10px rgb(0, 255, 221); font-size: 1.2rem; }
+        .btn-volver { background: rgba(255,255,255,0.2); border: 1px solid white; color: white; padding: 8px 16px; border-radius: 40px; cursor: pointer; }
+        .btn-volver:hover { background: gold; color: rgb(0, 0, 0); }
+        
+        .card { background: rgba(255,255,255,0.1); backdrop-filter: blur(12px); border-radius: 25px; padding: 25px; margin-bottom: 25px; border: 1px solid rgba(255,215,0,0.5); text-align: center; }
+        h2 { color: #ffecb3; margin-bottom: 20px; border-left: 5px solid #ffd700; padding-left: 15px; text-align: left; }
+        
+        #reader { width: 100%; max-width: 450px; margin: 0 auto; border-radius: 20px; overflow: hidden; background: #000; }
+        #reader video { width: 100% !important; height: auto !important; }
+        
+        .btn-primary { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); color: white; border: none; padding: 12px 20px; border-radius: 40px; cursor: pointer; font-weight: bold; margin: 5px; transition: all 0.3s; }
+        .btn-primary:hover { transform: scale(1.05); }
+        .btn-success { background: linear-gradient(135deg, #00b09b, #96c93d); }
+        .btn-warning { background: #ffc107; color: #000; }
+        .btn-danger { background: #d4dc35; }
+        .btn-info { background: linear-gradient(135deg, #2193b0, #6dd5ed); color: #000; }
+        
+        .resultado { margin-top: 20px; padding: 20px; background: rgba(0,0,0,0.7); border-radius: 20px; border-left: 5px solid gold; display: none; text-align: left; }
+        .resultado.exito { border-left-color: #28a745; }
+        .resultado.error { border-left-color: #dc3545; }
+        .resultado.info { border-left-color: #17a2b8; }
+        .datos-estudiante { background: rgba(255,215,0,0.1); padding: 15px; border-radius: 15px; margin-top: 10px; }
+        
+        .loading { color: rgba(255, 255, 255, 0.811); padding: 40px; text-align: center; }
+        .fa-spinner { animation: girar 1s linear infinite; }
+        @keyframes girar { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        
+        .permiso-error { color: #ff9090; padding: 20px; text-align: center; }
+        .toast-notificacion { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.9); color: white; padding: 12px 24px; border-radius: 50px; z-index: 1000; display: none; border-left: 4px solid gold; }
+        
+        @media (max-width: 600px) { .navbar { flex-direction: column; text-align: center; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="navbar">
+            <h1><i class="fas fa-qrcode"></i> Escáner QR - Asistencia</h1>
+            <button class="btn-volver" onclick="cerrarVentana()"><i class="fas fa-arrow-left"></i> Cerrar</button>
+        </div>
+
+        <div class="card">
+            <h2><i class="fas fa-camera"></i> Apunta la cámara al código QR</h2>
+            <div id="reader"></div>
+            <div style="margin-top: 15px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap;">
+                <button class="btn-primary btn-success" onclick="iniciarScanner('environment')">
+                    <i class="fas fa-camera"></i> Cámara Trasera
+                </button>
+                <button class="btn-primary" onclick="iniciarScanner('user')">
+                    <i class="fas fa-camera-retro"></i> Cámara Frontal
+                </button>
+                <button class="btn-primary btn-info" onclick="forzarRecarga()">
+                    <i class="fas fa-sync-alt"></i> Recargar Datos
+                </button>
+                <button class="btn-primary btn-danger" onclick="reiniciarScanner()">
+                    <i class="fas fa-redo"></i> Reiniciar
+                </button>
+            </div>
+        </div>
+
+        <div id="resultadoContainer" class="resultado">
+            <h3><i class="fas fa-user-graduate"></i> Información del Estudiante</h3>
+            <div id="resultadoContenido"></div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast-notificacion"></div>
+</body>
+</html>

@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>🌟 Acceso Brillante | UEF Benito Juárez</title>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,300,400,600,800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getDatabase, ref, set, get, child } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyAJdBAGOO6fqt_vC-xmdrQiZGPAYDRALl8",
+            authDomain: "asistencia-de-estudiante-fc678.firebaseapp.com",
+            databaseURL: "https://asistencia-de-estudiante-fc678-default-rtdb.firebaseio.com",
+            projectId: "asistencia-de-estudiante-fc678",
+            storageBucket: "asistencia-de-estudiante-fc678.firebasestorage.app",
+            messagingSenderId: "977186787511",
+            appId: "1:977186787511:web:7d7751813e98beac557d32",
+            measurementId: "G-2F354LECZW"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getDatabase(app);
+
+        window.cambiarPestana = function(tipo) {
+            const loginPanel = document.getElementById('loginPanel');
+            const registerPanel = document.getElementById('registerPanel');
+            const btns = document.querySelectorAll('.tab-btn');
+            if(tipo === 'login'){
+                loginPanel.classList.add('active'); 
+                registerPanel.classList.remove('active');
+                btns[0].classList.add('active'); 
+                btns[1].classList.remove('active');
+            } else {
+                loginPanel.classList.remove('active'); 
+                registerPanel.classList.add('active');
+                btns[0].classList.remove('active'); 
+                btns[1].classList.add('active');
+            }
+        }
+
+        window.mostrarCampoEstudiante = function() {
+            const rol = document.getElementById('registerRol').value;
+            const campoProfesor = document.getElementById('campoProfesorId');
+            campoProfesor.style.display = rol === 'representante' ? 'block' : 'none';
+        }
+
+        function mostrarMensaje(elemento, mensaje, tipo) {
+            elemento.textContent = mensaje;
+            elemento.className = `message ${tipo}`;
+            elemento.style.display = 'block';
+            setTimeout(() => { elemento.style.display = 'none'; }, 4000);
+        }
+
+        // LOGIN
+        document.getElementById('loginForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const email = document.getElementById('loginEmail').value.trim();
+            const pwd = document.getElementById('loginPassword').value;
+            const rol = document.getElementById('loginRol').value;
+            const msgDiv = document.getElementById('loginMessage');
+
+            try {
+                const userCredential = await signInWithEmailAndPassword(auth, email, pwd);
+                const user = userCredential.user;
+                
+                const snapshot = await get(child(ref(db), `usuarios/${user.uid}`));
+                if (snapshot.exists()) {
+                    const userData = snapshot.val();
+                    if (userData.rol === rol) {
+                        localStorage.setItem('usuario_actual', JSON.stringify({ 
+                            uid: user.uid,
+                            nombre: userData.nombre, 
+                            rol: userData.rol,
+                            estudianteId: userData.estudianteId || null,
+                            profesorUid: userData.profesorUid || null
+                        }));
+                        if (rol === 'profesor') {
+                            window.location.href = 'dashboard.html';
+                        } else {
+                            window.location.href = 'representante.html';
+                        }
+                    } else {
+                        mostrarMensaje(msgDiv, `❌ No eres un ${rol} registrado`, 'error');
+                    }
+                } else {
+                    mostrarMensaje(msgDiv, '❌ Usuario no encontrado', 'error');
+                }
+            } catch (error) {
+                mostrarMensaje(msgDiv, '❌ Correo o contraseña incorrectos', 'error');
+            }
+        });
+
+        // REGISTRO
+        document.getElementById('registerForm').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const rol = document.getElementById('registerRol').value;
+            const nombre = document.getElementById('registerNombre').value.trim();
+            const email = document.getElementById('registerEmail').value.trim();
+            const pwd = document.getElementById('registerPassword').value;
+            const telefono = document.getElementById('registerTelefono').value;
+            const profesorUid = document.getElementById('registerProfesorId').value.trim();
+            const msgDiv = document.getElementById('registerMessage');
+
+            if(!nombre || !email || !pwd) return mostrarMensaje(msgDiv, '❌ Complete todos los campos obligatorios', 'error');
+            if(pwd.length < 4) return mostrarMensaje(msgDiv, '❌ Contraseña debe tener al menos 4 caracteres', 'error');
+
+            try {
+                // Para representantes, verificar que el profesor existe
+                if (rol === 'representante') {
+                    if(!profesorUid) return mostrarMensaje(msgDiv, '❌ Necesitas el ID del profesor. Pídelo a tu profesor', 'error');
+                    
+                    const profesorSnap = await get(child(ref(db), `usuarios/${profesorUid}`));
+                    if(!profesorSnap.exists() || profesorSnap.val().rol !== 'profesor') {
+                        return mostrarMensaje(msgDiv, '❌ ID de profesor no válido', 'error');
+                    }
+                }
+
+                const userCredential = await createUserWithEmailAndPassword(auth, email, pwd);
+                const user = userCredential.user;
+
+                // Guardar datos del usuario
+                const userData = {
+                    uid: user.uid,
+                    nombre: nombre,
+                    email: email,
+                    rol: rol,
+                    telefono: telefono || '',
+                    fechaRegistro: new Date().toISOString()
+                };
+
+                if (rol === 'representante') {
+                    userData.profesorUid = profesorUid;
+                    userData.estudianteId = null; // Se asignará después
+                }
+
+                await set(ref(db, `usuarios/${user.uid}`), userData);
+
+                // Si es profesor, inicializar sus datos vacíos
+                if (rol === 'profesor') {
+                    await set(ref(db, `profesores_datos/${user.uid}`), {
+                        estudiantes: {},
+                        asistencias: {}
+                    });
+                }
+
+                mostrarMensaje(msgDiv, `✅ ¡Cuenta de ${rol === 'profesor' ? 'profesor' : 'representante'} creada! Inicia sesión 🌟`, 'success');
+                document.getElementById('registerForm').reset();
+                document.getElementById('campoProfesorId').style.display = 'none';
+                setTimeout(() => window.cambiarPestana('login'), 1800);
+            } catch (error) {
+                if (error.code === 'auth/email-already-in-use') {
+                    mostrarMensaje(msgDiv, '❌ Este correo ya está registrado', 'error');
+                } else {
+                    mostrarMensaje(msgDiv, '❌ Error al registrar: ' + error.message, 'error');
+                }
+            }
+        });
+    </script>
+    <style>
+        *{margin:0;padding:0;box-sizing:border-box;}
+        body{
+            font-family: 'Inter', sans-serif;
+            background: linear-gradient(145deg, #E8F5E9 0%, #FFFDE7 100%);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 1.5rem;
+            position: relative;
+        }
+        body::before {
+            content: "🌸";
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-size: 50px;
+            opacity: 0.2;
+        }
+        body::after {
+            content: "🍃";
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            font-size: 55px;
+            opacity: 0.2;
+        }
+        .card-login{
+            background: rgba(255, 255, 255, 0.98);
+            border-radius: 2.5rem;
+            padding: 2rem 2rem 2.5rem;
+            width: 480px;
+            max-width: 100%;
+            box-shadow: 0 25px 45px rgba(0,0,0,0.12);
+            border: 2px solid #FFD54F;
+            transition: transform 0.3s;
+            animation: subir 0.5s ease;
+            position: relative;
+            z-index: 2;
+        }
+        @keyframes subir{
+            from{opacity:0; transform: translateY(30px);}
+            to{opacity:1; transform: translateY(0);}
+        }
+        .logo-area{
+            text-align: center;
+            margin-bottom: 1.5rem;
+        }
+        .logo-area i{
+            font-size: 3.5rem;
+            background: linear-gradient(135deg, #2E7D32, #F9A825);
+            -webkit-background-clip: text;
+            background-clip: text;
+            color: transparent;
+        }
+        h1{
+            font-size: 1.8rem;
+            font-weight: 800;
+            color: #2E7D32;
+            margin-top: 5px;
+        }
+        .subtitulo{
+            color: #F9A825;
+            font-weight: 500;
+        }
+        .tabs{
+            display: flex;
+            gap: 0.8rem;
+            margin: 1.5rem 0 1.2rem;
+            border-bottom: 2px solid #FFE082;
+        }
+        .tab-btn{
+            background: none;
+            border: none;
+            padding: 0.7rem 1.2rem;
+            font-weight: 700;
+            color: #5D4037;
+            cursor: pointer;
+            border-radius: 40px;
+            transition: 0.2s;
+            font-size: 1rem;
+        }
+        .tab-btn.active{
+            background: linear-gradient(135deg, #2E7D32, #43A047);
+            color: white;
+            box-shadow: 0 2px 8px rgba(46,125,50,0.3);
+        }
+        .form-panel{ display: none; animation: fade 0.3s; }
+        .form-panel.active{ display: block; }
+        @keyframes fade{ from{opacity:0;} to{opacity:1;} }
+        .form-group{
+            margin-bottom: 1.2rem;
+        }
+        label{
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: #2E7D32;
+            font-weight: 600;
+            margin-bottom: 8px;
+        }
+        input, select{
+            width: 100%;
+            padding: 0.8rem 1rem;
+            border-radius: 1.2rem;
+            border: 2px solid #FFE082;
+            background: white;
+            font-weight: 500;
+            transition: 0.2s;
+        }
+        input:focus, select:focus{
+            outline: none;
+            border-color: #F9A825;
+            box-shadow: 0 0 0 3px rgba(249,168,37,0.2);
+        }
+        .btn-login{
+            background: linear-gradient(135deg, #2E7D32, #43A047);
+            width: 100%;
+            padding: 0.9rem;
+            border-radius: 2rem;
+            font-weight: 800;
+            font-size: 1rem;
+            margin-top: 0.5rem;
+            cursor: pointer;
+            border: none;
+            color: white;
+            transition: 0.2s;
+        }
+        .btn-login:hover{
+            transform: scale(1.01);
+            box-shadow: 0 5px 18px rgba(46,125,50,0.4);
+        }
+        .message{
+            padding: 0.7rem;
+            border-radius: 1rem;
+            margin-top: 1rem;
+            text-align: center;
+            display: none;
+            font-weight: 500;
+        }
+        .message.success { background: #d4edda; color: #155724; display: block; }
+        .message.error { background: #f8d7da; color: #721c24; display: block; }
+        .info-demo{
+            background: #FFF8E1;
+            border-radius: 1.2rem;
+            padding: 12px;
+            margin-top: 20px;
+            font-size: 12px;
+            text-align: center;
+            color: #5D4037;
+            border: 1px solid #FFE082;
+        }
+        small{
+            font-size: 11px;
+            display: block;
+            margin-top: 5px;
+            color: #F9A825;
+        }
+    </style>
+</head>
+<body>
+<div class="card-login">
+    <div class="logo-area">
+        <i class="fas fa-chalkboard-user"></i>
+        <h1>UEF Benito Juárez</h1>
+        <div class="subtitulo">✨ Control de Asistencia Áureo ✨</div>
+    </div>
+
+    <div class="tabs">
+        <button class="tab-btn active" onclick="cambiarPestana('login')"><i class="fas fa-key"></i> Ingresar</button>
+        <button class="tab-btn" onclick="cambiarPestana('register')"><i class="fas fa-user-plus"></i> Crear Cuenta</button>
+    </div>
+
+    <div id="loginPanel" class="form-panel active">
+        <form id="loginForm">
+            <div class="form-group"><label><i class="fas fa-envelope"></i> Correo</label><input type="email" id="loginEmail" placeholder="correo@ejemplo.com" required></div>
+            <div class="form-group"><label><i class="fas fa-lock"></i> Contraseña</label><input type="password" id="loginPassword" placeholder="********" required></div>
+            <div class="form-group"><label><i class="fas fa-user-tag"></i> Tipo de usuario</label><select id="loginRol"><option value="profesor">👨‍🏫 Profesor</option><option value="representante">👪 Representante</option></select></div>
+            <button class="btn-login" type="submit"><i class="fas fa-arrow-right-to-bracket"></i> Iniciar Sesión</button>
+        </form>
+        <div id="loginMessage" class="message"></div>
+    </div>
+
+    <div id="registerPanel" class="form-panel">
+        <form id="registerForm">
+            <div class="form-group"><label>Tipo de cuenta</label><select id="registerRol" onchange="mostrarCampoEstudiante()"><option value="profesor">👨‍🏫 Profesor</option><option value="representante">👪 Representante</option></select></div>
+            <div class="form-group"><label>Nombre completo</label><input type="text" id="registerNombre" placeholder="Ej: Laura González" required></div>
+            <div class="form-group"><label>Correo electrónico</label><input type="email" id="registerEmail" placeholder="correo@ejemplo.com" required></div>
+            <div class="form-group"><label>Contraseña (mínimo 4)</label><input type="password" id="registerPassword" required></div>
+            <div class="form-group"><label>Teléfono</label><input type="text" id="registerTelefono" placeholder="Opcional"></div>
+            <div class="form-group" id="campoProfesorId" style="display:none;">
+                <label>🎓 ID del Profesor</label>
+                <input type="text" id="registerProfesorId" placeholder="Ej: ID del profesor (pídelo a tu profesor)">
+                <small>El profesor debe compartirte su ID único que aparece en su Dashboard</small>
+            </div>
+            <button class="btn-login" type="submit"><i class="fas fa-user-check"></i> Registrarse</button>
+        </form>
+        <div id="registerMessage" class="message"></div>
+        <div class="info-demo">
+            <i class="fas fa-lightbulb"></i> <strong>Nota:</strong> Cada profesor tiene sus propios datos aislados. Al registrarte como profesor, tu ID único aparecerá en tu Dashboard.
+        </div>
+    </div>
+</div>
+</body>
+</html>

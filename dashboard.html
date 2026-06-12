@@ -1,0 +1,626 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>✨ Dashboard UEF Benito Juárez - Asistencia ✨</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
+        import { getAuth, signOut } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+        import { getDatabase, ref, get, set, onValue, update } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-database.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyAJdBAGOO6fqt_vC-xmdrQiZGPAYDRALl8",
+            authDomain: "asistencia-de-estudiante-fc678.firebaseapp.com",
+            databaseURL: "https://asistencia-de-estudiante-fc678-default-rtdb.firebaseio.com",
+            projectId: "asistencia-de-estudiante-fc678",
+            storageBucket: "asistencia-de-estudiante-fc678.firebasestorage.app",
+            messagingSenderId: "977186787511",
+            appId: "1:977186787511:web:7d7751813e98beac557d32",
+            measurementId: "G-2F354LECZW"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getDatabase(app);
+
+        // Verificar autenticación y obtener usuario actual
+        const usuarioActual = JSON.parse(localStorage.getItem('usuario_actual'));
+        
+        if (!usuarioActual || usuarioActual.rol !== 'profesor') {
+            window.location.href = 'index.html';
+        }
+
+        const profesorUid = usuarioActual.uid;
+        let estudiantes = [];
+        let asistencias = [];
+        let fechaActual = new Date().toISOString().split('T')[0];
+        let materiaProfesor = "";
+
+        document.getElementById('fechaAsistencia').value = fechaActual;
+        
+        // Mostrar ID del profesor
+        document.getElementById('profesorIdDisplay').textContent = profesorUid;
+        document.getElementById('profesorNombreDisplay').textContent = usuarioActual.nombre;
+
+        // Función para obtener referencia a los datos del profesor
+        function getDatosProfesorRef() {
+            return ref(db, `profesores_datos/${profesorUid}`);
+        }
+
+        // Cargar datos desde Firebase
+        function cargarDatos() {
+            const datosRef = getDatosProfesorRef();
+            
+            onValue(datosRef, (snapshot) => {
+                if (snapshot.exists()) {
+                    const data = snapshot.val();
+                    
+                    // Cargar materia del profesor
+                    if (data.materia) {
+                        materiaProfesor = data.materia;
+                        document.getElementById('materiaProfesor').value = materiaProfesor;
+                        document.getElementById('materiaDisplay').textContent = materiaProfesor;
+                    }
+                    
+                    // Cargar estudiantes
+                    if (data.estudiantes) {
+                        estudiantes = Object.entries(data.estudiantes).map(([key, value]) => ({ 
+                            ...value, 
+                            firebaseKey: key 
+                        }));
+                    } else {
+                        estudiantes = [];
+                    }
+                    
+                    // Cargar asistencias
+                    if (data.asistencias) {
+                        asistencias = Object.entries(data.asistencias).map(([key, value]) => ({ 
+                            ...value, 
+                            firebaseKey: key 
+                        }));
+                    } else {
+                        asistencias = [];
+                    }
+                } else {
+                    // Inicializar datos vacíos para el profesor
+                    set(datosRef, {
+                        materia: "",
+                        estudiantes: {},
+                        asistencias: {}
+                    });
+                    estudiantes = [];
+                    asistencias = [];
+                }
+                
+                actualizarEstadisticas();
+                mostrarTablaEstudiantes();
+                mostrarHistorial();
+            });
+        }
+
+        async function guardarMateria() {
+            const nuevaMateria = document.getElementById('materiaProfesor').value.trim();
+            if (nuevaMateria) {
+                materiaProfesor = nuevaMateria;
+                await update(ref(db, `profesores_datos/${profesorUid}`), {
+                    materia: nuevaMateria
+                });
+                document.getElementById('materiaDisplay').textContent = nuevaMateria;
+                mostrarMensaje('✅ Materia actualizada correctamente', 'success');
+            } else {
+                mostrarMensaje('❌ Ingrese el nombre de la materia', 'error');
+            }
+        }
+
+        async function guardarEstudiantes() {
+            const estudiantesObj = {};
+            estudiantes.forEach(est => {
+                estudiantesObj[est.id] = {
+                    id: est.id,
+                    nombre: est.nombre,
+                    matricula: est.matricula,
+                    curso: est.curso
+                };
+            });
+            
+            await update(ref(db, `profesores_datos/${profesorUid}`), {
+                estudiantes: estudiantesObj
+            });
+            console.log("✅ Estudiantes guardados en Firebase:", estudiantes.length);
+        }
+
+        async function guardarAsistencias() {
+            const asistenciasObj = {};
+            asistencias.forEach(asis => {
+                const key = `${asis.estudianteId}_${asis.fecha}`;
+                asistenciasObj[key] = {
+                    estudianteId: asis.estudianteId,
+                    fecha: asis.fecha,
+                    horaEntrada: asis.horaEntrada,
+                    horaSalida: asis.horaSalida
+                };
+            });
+            
+            await update(ref(db, `profesores_datos/${profesorUid}`), {
+                asistencias: asistenciasObj
+            });
+            console.log("✅ Asistencias guardadas en Firebase:", asistencias.length);
+        }
+
+        function actualizarEstadisticas() {
+            const hoy = fechaActual;
+            const asistenciasHoy = asistencias.filter(a => a.fecha === hoy);
+            const presentesHoy = asistenciasHoy.filter(a => a.horaEntrada).length;
+            
+            document.getElementById('totalEstudiantes').innerText = estudiantes.length;
+            document.getElementById('hoyPresentes').innerText = presentesHoy;
+            document.getElementById('hoyAusentes').innerText = estudiantes.length - presentesHoy;
+            const porcentaje = estudiantes.length > 0 ? Math.round((presentesHoy / estudiantes.length) * 100) : 0;
+            document.getElementById('porcentajeHoy').innerText = `${porcentaje}%`;
+        }
+
+        async function registrarEntrada(id) {
+            const estudiante = estudiantes.find(e => e.id === id);
+            if (!estudiante) return;
+            
+            const ahora = new Date();
+            const fecha = fechaActual;
+            const hora = ahora.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            
+            let registro = asistencias.find(a => a.estudianteId === id && a.fecha === fecha);
+            
+            if (!registro) {
+                registro = { estudianteId: id, fecha: fecha, horaEntrada: hora, horaSalida: null };
+                asistencias.push(registro);
+                mostrarMensaje(`✅ Entrada registrada: ${estudiante.nombre} a las ${hora}`, 'success');
+            } else if (registro.horaEntrada && !registro.horaSalida) {
+                mostrarMensaje(`⚠️ ${estudiante.nombre} ya registró entrada a las ${registro.horaEntrada}. Registre salida.`, 'info');
+                return;
+            } else if (registro.horaEntrada && registro.horaSalida) {
+                mostrarMensaje(`❌ ${estudiante.nombre} ya completó entrada y salida hoy`, 'error');
+                return;
+            } else {
+                registro.horaEntrada = hora;
+                mostrarMensaje(`✅ Entrada registrada: ${estudiante.nombre} a las ${hora}`, 'success');
+            }
+            
+            await guardarAsistencias();
+            actualizarEstadisticas();
+            mostrarTablaEstudiantes();
+        }
+
+        async function registrarSalida(id) {
+            const estudiante = estudiantes.find(e => e.id === id);
+            if (!estudiante) return;
+            
+            const ahora = new Date();
+            const fecha = fechaActual;
+            const hora = ahora.toLocaleTimeString('es-EC', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            
+            let registro = asistencias.find(a => a.estudianteId === id && a.fecha === fecha);
+            
+            if (!registro || !registro.horaEntrada) {
+                mostrarMensaje(`❌ Primero debe registrar la entrada de ${estudiante.nombre}`, 'error');
+                return;
+            }
+            
+            if (registro.horaSalida) {
+                mostrarMensaje(`❌ ${estudiante.nombre} ya registró salida a las ${registro.horaSalida}`, 'error');
+                return;
+            }
+            
+            registro.horaSalida = hora;
+            mostrarMensaje(`✅ Salida registrada: ${estudiante.nombre} a las ${hora}`, 'success');
+            
+            await guardarAsistencias();
+            mostrarTablaEstudiantes();
+        }
+
+        function getAsistenciaHoy(estudianteId) {
+            return asistencias.find(a => a.estudianteId === estudianteId && a.fecha === fechaActual);
+        }
+
+        function mostrarTablaEstudiantes() {
+            const tbody = document.getElementById('cuerpoEstudiantes');
+            if (estudiantes.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="9">📭 No hay estudiantes registrados. ¡Agrega tu primer estudiante!</tr';
+                return;
+            }
+            
+            tbody.innerHTML = '';
+            estudiantes.forEach(est => {
+                const asistencia = getAsistenciaHoy(est.id);
+                const horaEntrada = asistencia?.horaEntrada || '—';
+                const horaSalida = asistencia?.horaSalida || '—';
+                const estado = asistencia?.horaEntrada ? (asistencia.horaSalida ? '✅ Completado' : '⏳ En clase') : '❌ Ausente';
+                const estadoClass = asistencia?.horaEntrada ? 'presente' : 'ausente';
+                
+                const fila = tbody.insertRow();
+                fila.insertCell(0).textContent = est.id;
+                fila.insertCell(1).textContent = est.nombre;
+                fila.insertCell(2).textContent = est.matricula;
+                fila.insertCell(3).textContent = est.curso;
+                
+                const celdaQR = fila.insertCell(4);
+                const qrDiv = document.createElement('div');
+                qrDiv.id = `qr-${est.id}`;
+                celdaQR.appendChild(qrDiv);
+                generarQR(est, `qr-${est.id}`);
+                
+                fila.insertCell(5).textContent = horaEntrada;
+                fila.insertCell(6).textContent = horaSalida;
+                fila.insertCell(7).innerHTML = `<span class="${estadoClass}">${estado}</span>`;
+                
+                const celdaAcciones = fila.insertCell(8);
+                const btnEntrada = document.createElement('button');
+                btnEntrada.textContent = '🚪 Entrada';
+                btnEntrada.className = 'btn-asistencia';
+                btnEntrada.onclick = () => registrarEntrada(est.id);
+                
+                const btnSalida = document.createElement('button');
+                btnSalida.textContent = '🏠 Salida';
+                btnSalida.className = 'btn-asistencia';
+                btnSalida.style.background = '#ffc107';
+                btnSalida.style.color = '#000';
+                btnSalida.onclick = () => registrarSalida(est.id);
+                
+                const btnEliminar = document.createElement('button');
+                btnEliminar.textContent = '🗑️';
+                btnEliminar.className = 'btn-eliminar';
+                btnEliminar.onclick = () => eliminarEstudiante(est.id);
+                
+                celdaAcciones.appendChild(btnEntrada);
+                celdaAcciones.appendChild(btnSalida);
+                celdaAcciones.appendChild(btnEliminar);
+            });
+        }
+
+        function mostrarHistorial() {
+            const tbody = document.getElementById('cuerpoHistorial');
+            if (asistencias.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="6">📭 Sin registros de asistencia</tr';
+                return;
+            }
+            
+            const sorted = [...asistencias].sort((a, b) => b.fecha.localeCompare(a.fecha));
+            
+            tbody.innerHTML = '';
+            sorted.forEach(asis => {
+                const estudiante = estudiantes.find(e => e.id === asis.estudianteId);
+                if (!estudiante) return;
+                
+                const fila = tbody.insertRow();
+                fila.insertCell(0).textContent = asis.fecha;
+                fila.insertCell(1).textContent = estudiante.nombre;
+                fila.insertCell(2).textContent = estudiante.matricula;
+                fila.insertCell(3).textContent = asis.horaEntrada || '—';
+                fila.insertCell(4).textContent = asis.horaSalida || '—';
+                fila.insertCell(5).innerHTML = asis.horaEntrada ? (asis.horaSalida ? '✅ Completado' : '⏳ Parcial') : '❌ Ausente';
+            });
+        }
+
+        function cargarAsistenciaPorFecha() {
+            fechaActual = document.getElementById('fechaAsistencia').value;
+            actualizarEstadisticas();
+            mostrarTablaEstudiantes();
+            mostrarMensaje(`📅 Mostrando asistencia del ${fechaActual}`, 'info');
+        }
+
+        function cargarAsistenciaHoy() {
+            fechaActual = new Date().toISOString().split('T')[0];
+            document.getElementById('fechaAsistencia').value = fechaActual;
+            actualizarEstadisticas();
+            mostrarTablaEstudiantes();
+            mostrarMensaje(`📅 Mostrando asistencia de hoy (${fechaActual})`, 'info');
+        }
+
+        function generarQR(estudiante, elementId) {
+            const container = document.getElementById(elementId);
+            if (!container) return;
+            container.innerHTML = '';
+            const datos = `ID:${estudiante.id}\nNombre:${estudiante.nombre}\nMatrícula:${estudiante.matricula}\nCurso:${estudiante.curso}\nProfesor:${profesorUid}\nMateria:${materiaProfesor}`;
+            const url = `https://api.qrserver.com/v1/create-qr-code/?size=70x70&data=${encodeURIComponent(datos)}`;
+            const img = document.createElement('img');
+            img.src = url;
+            img.style.width = '60px';
+            img.style.height = '60px';
+            img.style.cursor = 'pointer';
+            img.style.background = 'white';
+            img.style.padding = '3px';
+            img.style.borderRadius = '8px';
+            img.onclick = () => verQRGrande(estudiante, datos);
+            container.appendChild(img);
+        }
+
+        function verQRGrande(estudiante, datos) {
+            const modal = document.getElementById('qrModal');
+            const modalQR = document.getElementById('modalQR');
+            const modalInfo = document.getElementById('modalInfo');
+            modalQR.innerHTML = '';
+            modalInfo.textContent = `${estudiante.nombre} - ${estudiante.matricula}`;
+            const url = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(datos)}`;
+            const img = document.createElement('img');
+            img.src = url;
+            img.style.width = '250px';
+            modalQR.appendChild(img);
+            modal.style.display = 'block';
+        }
+
+        function cerrarModal() {
+            document.getElementById('qrModal').style.display = 'none';
+            document.getElementById('modalQR').innerHTML = '';
+        }
+
+        async function registrarEstudiante() {
+            const nombre = document.getElementById('nombre').value.trim();
+            const matricula = document.getElementById('matricula').value.trim();
+            const curso = document.getElementById('curso').value.trim();
+
+            if (!nombre || !matricula || !curso) {
+                mostrarMensaje('❌ Complete todos los campos', 'error');
+                return;
+            }
+            if (estudiantes.some(e => e.matricula === matricula)) {
+                mostrarMensaje('❌ Matrícula ya existe', 'error');
+                return;
+            }
+            const nuevoId = estudiantes.length > 0 ? Math.max(...estudiantes.map(e => e.id)) + 1 : 1;
+            estudiantes.push({ id: nuevoId, nombre, matricula, curso });
+            await guardarEstudiantes();
+            
+            document.getElementById('nombre').value = '';
+            document.getElementById('matricula').value = '';
+            document.getElementById('curso').value = '';
+            
+            actualizarEstadisticas();
+            mostrarTablaEstudiantes();
+            mostrarHistorial();
+            mostrarMensaje('✅ Estudiante registrado con QR', 'success');
+        }
+
+        async function eliminarEstudiante(id) {
+            if (confirm('¿Eliminar este estudiante?')) {
+                estudiantes = estudiantes.filter(e => e.id !== id);
+                asistencias = asistencias.filter(a => a.estudianteId !== id);
+                await guardarEstudiantes();
+                await guardarAsistencias();
+                actualizarEstadisticas();
+                mostrarTablaEstudiantes();
+                mostrarHistorial();
+                mostrarMensaje('🗑️ Estudiante eliminado', 'success');
+            }
+        }
+
+        function mostrarMensaje(msg, tipo) {
+            const div = document.getElementById('mensajeForm');
+            div.textContent = msg;
+            div.className = `mensaje ${tipo}`;
+            div.style.display = 'block';
+            setTimeout(() => div.style.display = 'none', 3000);
+        }
+
+        async function cerrarSesion() {
+            await signOut(auth);
+            localStorage.removeItem('usuario_actual');
+            window.location.href = 'index.html';
+        }
+
+        function copiarIdProfesor() {
+            const idProfesor = document.getElementById('profesorIdDisplay').textContent;
+            navigator.clipboard.writeText(idProfesor);
+            mostrarMensaje('✅ ID del profesor copiado al portapapeles', 'success');
+        }
+
+        // Exponer funciones globales
+        window.registrarEstudiante = registrarEstudiante;
+        window.cargarAsistenciaPorFecha = cargarAsistenciaPorFecha;
+        window.cargarAsistenciaHoy = cargarAsistenciaHoy;
+        window.cerrarSesion = cerrarSesion;
+        window.cerrarModal = cerrarModal;
+        window.copiarIdProfesor = copiarIdProfesor;
+        window.guardarMateria = guardarMateria;
+        
+        // Iniciar carga de datos
+        cargarDatos();
+    </script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
+        body { background: linear-gradient(135deg, #0f0c29, #302b63, #24243e); min-height: 100vh; padding: 20px; }
+        .container { max-width: 1400px; margin: 0 auto; }
+        
+        .navbar { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); padding: 15px 25px; border-radius: 20px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 25px; flex-wrap: wrap; gap: 10px; }
+        .navbar h1 { color: white; text-shadow: 0 0 10px gold; font-size: 1.4rem; }
+        .btn-nav { background: rgba(255,255,255,0.2); border: 1px solid white; color: white; padding: 10px 20px; border-radius: 40px; cursor: pointer; text-decoration: none; display: inline-block; transition: all 0.3s; }
+        .btn-nav:hover { background: rgb(255, 208, 0); color: black; transform: scale(1.05); }
+        .btn-scan { background: linear-gradient(135deg, #00b09b, #96c93d); }
+        
+        .card-brillante { background: rgba(255,255,255,0.1); backdrop-filter: blur(12px); border-radius: 25px; padding: 25px; margin-bottom: 25px; border: 1px solid rgba(255,215,0,0.5); }
+        h2 { color: #ffecb3; margin-bottom: 20px; border-left: 5px solid #ffd700; padding-left: 15px; }
+        h3 { color: #ffecb3; margin: 15px 0 10px 0; }
+        
+        .form-group { margin-bottom: 15px; }
+        .form-group label { display: block; margin-bottom: 8px; color: #ffecb3; font-weight: 600; }
+        .form-group input { width: 100%; padding: 12px; border: 2px solid rgba(255,215,0,0.5); border-radius: 12px; background: rgba(0,0,0,0.5); color: white; font-size: 16px; }
+        .form-group input:focus { outline: none; border-color: gold; }
+        
+        .btn-primary { background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%); color: white; border: none; padding: 12px 30px; border-radius: 40px; cursor: pointer; font-weight: bold; transition: all 0.3s; }
+        .btn-primary:hover { transform: scale(1.05); }
+        .btn-success { background: linear-gradient(135deg, #00b09b, #96c93d); }
+        
+        .mensaje { margin-top: 15px; padding: 10px; border-radius: 10px; display: none; }
+        .mensaje.success { display: block; background: rgba(0,255,0,0.2); color: #90ff90; }
+        .mensaje.error { display: block; background: rgba(255,0,0,0.2); color: #ff9090; }
+        .mensaje.info { display: block; background: rgba(0,150,255,0.2); color: #90caff; }
+        
+        .tabla-wrapper { overflow-x: auto; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid rgba(255,215,0,0.3); color: #f0f0f0; }
+        th { background: rgba(255,215,0,0.2); color: #ffec80; }
+        tr:hover { background: rgba(255,215,0,0.1); }
+        
+        .btn-eliminar { background: #dc3545; color: white; border: none; padding: 5px 15px; border-radius: 8px; cursor: pointer; margin: 2px; }
+        .btn-asistencia { background: #28a745; color: white; border: none; padding: 5px 15px; border-radius: 8px; cursor: pointer; margin: 2px; }
+        .btn-asistencia:hover { background: #34ce57; }
+        
+        .presente { color: #90ff90; font-weight: bold; }
+        .ausente { color: #ff9090; }
+        
+        .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 20px; }
+        .stat { text-align: center; padding: 15px; background: rgba(0,0,0,0.4); border-radius: 15px; border: 1px solid gold; }
+        .stat .number { font-size: 32px; font-weight: bold; color: #ffd700; }
+        .stat .label { color: #ffecb3; margin-top: 5px; }
+        
+        .modal { display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.95); }
+        .modal-content { background: linear-gradient(135deg, #1a1a2e, #16213e); margin: 5% auto; padding: 25px; border-radius: 25px; width: 90%; max-width: 500px; text-align: center; border: 2px solid gold; }
+        .close { float: right; font-size: 28px; cursor: pointer; color: rgb(255, 255, 255); }
+        .close:hover { color: rgb(255, 0, 191); }
+        
+        .id-card {
+            background: rgba(0,0,0,0.6);
+            padding: 15px;
+            border-radius: 15px;
+            margin-bottom: 15px;
+            border: 1px solid gold;
+        }
+        .id-card p {
+            margin: 5px 0;
+            color: #ffecb3;
+        }
+        .id-card code {
+            background: #2a2a2a;
+            padding: 5px 10px;
+            border-radius: 8px;
+            font-size: 14px;
+            color: gold;
+            user-select: all;
+        }
+        .btn-copiar {
+            background: #28a745;
+            margin-left: 10px;
+            padding: 5px 12px;
+            font-size: 12px;
+        }
+        
+        .materia-card {
+            background: linear-gradient(135deg, rgba(255,215,0,0.2), rgba(255,165,0,0.2));
+            border: 2px solid gold;
+        }
+        
+        .materia-display {
+            font-size: 1.2rem;
+            font-weight: bold;
+            color: #ffd700;
+            margin-top: 10px;
+            padding: 10px;
+            background: rgba(0,0,0,0.5);
+            border-radius: 10px;
+            text-align: center;
+        }
+        
+        @media (max-width: 768px) { th, td { font-size: 11px; padding: 6px; } .stats-grid { grid-template-columns: repeat(2, 1fr); } .navbar { flex-direction: column; text-align: center; } }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="navbar">
+            <h1><i class="fas fa-school"></i> UEF Benito Juárez - Control de Asistencia</h1>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                <a href="scanner.html" target="_blank" class="btn-nav btn-scan"><i class="fas fa-qrcode"></i> 📷 Escanear QR</a>
+                <button class="btn-nav" onclick="cerrarSesion()"><i class="fas fa-sign-out-alt"></i> Cerrar Sesión</button>
+            </div>
+        </div>
+
+        <!-- Tarjeta de Materia del Profesor -->
+        <div class="card-brillante materia-card">
+            <h2><i class="fas fa-book-open"></i> Mi Materia / Asignatura</h2>
+            <div class="form-group">
+                <label>📖 Nombre de la materia que enseñas:</label>
+                <input type="text" id="materiaProfesor" placeholder="Ej: Matemáticas, Física, Historia, Lenguaje...">
+            </div>
+            <button class="btn-primary" onclick="guardarMateria()"><i class="fas fa-save"></i> Guardar Materia</button>
+            <div class="materia-display">
+                <i class="fas fa-chalkboard-teacher"></i> Materia actual: <span id="materiaDisplay">No registrada</span>
+            </div>
+        </div>
+
+        <!-- Tarjeta con ID del profesor para compartir -->
+        <div class="card-brillante">
+            <h2><i class="fas fa-id-card"></i> Tu ID de Profesor (Comparte con representantes)</h2>
+            <div class="id-card">
+                <p><strong>👨‍🏫 Profesor:</strong> <span id="profesorNombreDisplay"></span></p>
+                <p><strong>🔑 Tu ID único:</strong> <code id="profesorIdDisplay"></code> 
+                    <button class="btn-primary btn-copiar" onclick="copiarIdProfesor()"><i class="fas fa-copy"></i> Copiar</button>
+                </p>
+                <p><small>⚠️ Comparte este ID con los representantes para que puedan vincularse a tus estudiantes</small></p>
+            </div>
+        </div>
+
+        <div class="card-brillante">
+            <h2><i class="fas fa-chart-line"></i> Estadísticas de Asistencia</h2>
+            <div class="stats-grid">
+                <div class="stat"><div class="number" id="totalEstudiantes">0</div><div class="label">📚 Total Estudiantes</div></div>
+                <div class="stat"><div class="number" id="hoyPresentes">0</div><div class="label">✅ Presentes Hoy</div></div>
+                <div class="stat"><div class="number" id="hoyAusentes">0</div><div class="label">❌ Ausentes Hoy</div></div>
+                <div class="stat"><div class="number" id="porcentajeHoy">0%</div><div class="label">📊 Asistencia Hoy</div></div>
+            </div>
+        </div>
+
+        <div class="card-brillante">
+            <h2><i class="fas fa-user-graduate"></i> Registrar Nuevo Estudiante</h2>
+            <div class="form-group">
+                <label>📝 Nombre completo:</label>
+                <input type="text" id="nombre" placeholder="Ej: María Fernanda López">
+            </div>
+            <div class="form-group">
+                <label>🎫 Nro de lista:</label>
+                <input type="text" id="matricula" placeholder="Ej: BENITO-2025-001">
+            </div>
+            <div class="form-group">
+                <label>📚 Curso:</label>
+                <input type="text" id="curso" placeholder="Ej: 3ro BGU 'A'">
+            </div>
+            <button class="btn-primary" onclick="registrarEstudiante()"><i class="fas fa-save"></i> Guardar</button>
+            <div id="mensajeForm" class="mensaje"></div>
+        </div>
+
+        <div class="card-brillante">
+            <h2><i class="fas fa-id-card"></i> Lista de Estudiantes</h2>
+            <div style="margin-bottom: 15px;">
+                <label style="color: white;">📅 Seleccionar fecha:</label>
+                <input type="date" id="fechaAsistencia" style="padding: 8px; border-radius: 10px; margin-left: 10px;">
+                <button class="btn-primary" onclick="cargarAsistenciaPorFecha()" style="padding: 8px 20px; margin-left: 10px;"><i class="fas fa-calendar"></i> Ver</button>
+                <button class="btn-primary btn-success" onclick="cargarAsistenciaHoy()" style="padding: 8px 20px;"><i class="fas fa-today"></i> Hoy</button>
+            </div>
+            <div class="tabla-wrapper">
+                <table id="tablaEstudiantes">
+                    <thead>
+                        <tr><th>ID</th><th>Nombre</th><th>Nro de lista</th><th>Curso</th><th>QR</th><th>Entrada</th><th>Salida</th><th>Estado</th><th>Acciones</th></tr>
+                    </thead>
+                    <tbody id="cuerpoEstudiantes"><tr><td colspan="9">✨ Cargando... ✨</tr</tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="card-brillante">
+            <h2><i class="fas fa-history"></i> Historial de Asistencia</h2>
+            <div class="tabla-wrapper">
+                <table id="tablaHistorial">
+                    <thead><tr><th>Fecha</th><th>Estudiante</th><th>Nro de lista</th><th>Hora Entrada</th><th>Hora Salida</th><th>Estado</th></tr></thead>
+                    <tbody id="cuerpoHistorial"><tr><td colspan="6">📭 Sin registros</tr</tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <div id="qrModal" class="modal">
+        <div class="modal-content">
+            <span class="close" onclick="cerrarModal()">&times;</span>
+            <h3 style="color: gold;">✨ Código QR ✨</h3>
+            <div id="modalQR"></div>
+            <p id="modalInfo" style="color: white; margin-top: 15px;"></p>
+        </div>
+    </div>
+</body>
+</html>
